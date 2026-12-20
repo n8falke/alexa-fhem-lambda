@@ -1,5 +1,3 @@
-'use strict';
-
 // --------------- Helpers that build all of the responses -----------------------
 
 function say( output, sessionAttributes )
@@ -92,51 +90,45 @@ function play( url, token, rsp )
 
 
 // --------------- Main handler -----------------------
-exports.handler = ( event, context, callback ) => {
+export const handler = async ( event ) => {
     try
     {
         switch ( event.request.type )
         {
             case 'LaunchRequest':
-                callback( null, play( process.env.URL, process.env.TOKEN, say( process.env.SAY ) ) );
-                break;
+                return play( process.env.URL, process.env.TOKEN, say( process.env.SAY ) );
 
             case 'IntentRequest':
-				switch ( event.request.intent.name )
-				{
-					case 'AMAZON.ResumeIntent':
-						callback( null, play( process.env.URL, process.env.TOKEN, say( process.env.SAY ) ) );
-						break;
+                switch ( event.request.intent.name )
+                {
+                    case 'AMAZON.ResumeIntent':
+                        return play( process.env.URL, process.env.TOKEN, say( process.env.SAY ) );
 
-					case 'AMAZON.HelpIntent':
-						callback( null, say( 'Ich kann ' + process.env.SAY + " wiedergeben", {} ) );
-						break;
+                    case 'AMAZON.HelpIntent':
+                        return say( 'Ich kann ' + process.env.SAY + " wiedergeben", {} );
 
-					case 'AMAZON.PauseIntent':
-					case 'AMAZON.StopIntent': // stopp, hör endlich auf, aufhören
-					case 'AMAZON.CancelIntent': // abbrechen
-						callback( null, stop( say( 'Okay' ) ) );
-						break;
+                    case 'AMAZON.PauseIntent':
+                    case 'AMAZON.StopIntent': // stopp, hör endlich auf, aufhören
+                    case 'AMAZON.CancelIntent': // abbrechen
+                        return stop( say( 'Okay' ) );
 
-					case 'AMAZON.NavigateHomeIntent':
-						callback();
-						break;
+                    case 'AMAZON.NavigateHomeIntent':
+                        return;
 
-					default:
-						callback( null, say( `Die Absicht ${event.request.intent.name} kenne ich leider nicht.` ) );
-				}
-                break;
+                    default:
+                        return say( `Die Absicht ${event.request.intent.name} kenne ich leider nicht.` );
+                }
 
             case 'AudioPlayer.PlaybackStarted':
             case 'SessionEndedRequest':
-                callback();
-                break;
+                return;
 
             default:
-                console.log( `Unexpeced request.type=${event.request.type}`, event.request );
-                callback( null, say( `Den Anfrage Typ ${event.request.type} kenne ich leider nicht.` ) );
+                console.log( `Unexpected request.type=${event.request.type}`, event.request );
+                return say( `Den Anfrage Typ ${event.request.type} kenne ich leider nicht.` );
         }
     } catch (err) {
-        callback(err);
+        console.log(err.stack || err);
+        throw err;
     }
 };

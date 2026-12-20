@@ -1,4 +1,4 @@
-'use strict';
+import https from 'https';
 
 const FHEM_BASE = process.env.FHEM_BASE || '/fhem/?XHR=1&cmd=';
 const FHEM_HOST = process.env.FHEM_HOST;
@@ -9,10 +9,9 @@ const defaultUncertainty = 100; // ms
 
 // ------------------------------------------------- connection to home
 
-function Request( event, callback )
+function Request( event )
 {
 	this.event = event;
-	this._callback = callback;
 	this._response =
 	{
 		header:
@@ -32,63 +31,62 @@ function Request( event, callback )
 		console.log( this._response );
 		if ( context )
 			console.log( context.properties ? context.properties : context );
-		this._callback( null, context ? { context, event: this._response }
-		                              : { event: this._response } );
+		return context ? { context, event: this._response }
+		                              : { event: this._response };
 	};
 
 	this.respond = ( context ) =>
 	{
 		if ( this.event.directive.endpoint )
 			this._response.endpoint = { endpointId: this.event.directive.endpoint.endpointId };
-		this.send( context );
+		return this.send( context );
 	};
 
 	this.errorResponse = ( type, message ) =>
 	{
 		this._response.payload = { type, message };
-		this.respond();
+		return this.respond();
 	};
 
-	this.fhemReq = ( cmd, reqCallback ) =>
+	this.fhemReq = ( cmd ) =>
 	{
-		if ( !this._https )
-			this._https = require('https');
-
-		var self = this;
-		console.log( "fhemReq: " + FHEM_BASE + cmd );
-		this._https.get(
-				{
-					hostname: FHEM_HOST,
-					port:     FHEM_PORT,
-					path:     FHEM_BASE + encodeURIComponent( cmd ),
-					//rejectUnauthorized: false,
-					headers:  { accept: '*/*' },
-					auth:     FHEM_USER + ':' + FHEM_PASS
-				},
-				( response ) =>
-				{
-					var str = '';
-					response.on( 'data',
-					             ( chunk ) => { str += chunk.toString('utf-8');
-					                          }
-					           );
-					response.on( 'end', () =>
-							{
-								console.log( "fhem: " + ( str || 'no answere' ) );
-								reqCallback( str ? JSON.parse( str ) : { } );
-							} );
-					response.on( 'error',
-					             ( e ) => { self.errorResponse( "BRIDGE_UNREACHABLE",
-					                                            "Kommunikationsfehler " + e
-					                                          );
-					                      } );
-				}
-			).on( 'error',
-			      ( e ) => { self.errorResponse( "INTERNAL_ERROR",
-			                                     "HTTPS error " + e
-			                                   );
-			      	       }
-			    ).end();
+		return new Promise( ( resolve, reject ) =>
+		{
+			console.log( "fhemReq: " + FHEM_BASE + cmd );
+			https.get(
+					{
+						hostname: FHEM_HOST,
+						port:     FHEM_PORT,
+						path:     FHEM_BASE + encodeURIComponent( cmd ),
+						//rejectUnauthorized: false,
+						headers:  { accept: '*/*' },
+						auth:     FHEM_USER + ':' + FHEM_PASS
+					},
+					( response ) =>
+					{
+						let str = '';
+						response.on( 'data',
+						             ( chunk ) => { str += chunk.toString('utf-8');
+						                          }
+						           );
+						response.on( 'end', () =>
+								{
+									console.log( "fhem: " + ( str || 'no answere' ) );
+									try {
+										resolve( str ? JSON.parse( str ) : { } );
+									} catch ( e ) {
+										reject( { type: 'INTERNAL_ERROR', message: 'JSON parse error ' + e } );
+									}
+								} );
+						response.on( 'error',
+						             ( e ) => { reject( { type: 'BRIDGE_UNREACHABLE', message: 'Kommunikationsfehler ' + e } );
+						                      } );
+					}
+				).on( 'error',
+				      ( e ) => { reject( { type: 'INTERNAL_ERROR', message: 'HTTPS error ' + e } );
+				      	       }
+				    ).end();
+		} );
 	};
 }
 
@@ -445,8 +443,8 @@ var stateReqMap =
               namespace: "Alexa.EndpointHealth",
               name: "battery",
               value,
-							timeOfSample: Date.parse( battery.Time ),
-							uncertaintyInMilliseconds: defaultUncertainty
+						timeOfSample: Date.parse( battery.Time ),
+						uncertaintyInMilliseconds: defaultUncertainty
             } );
       }
 			let health = dev.Readings.health;
@@ -516,79 +514,78 @@ var stateReqMap =
 /**
  * Alexa.Discovery::Discover
  */
-function handleDiscovery( request )
+async function handleDiscovery( request )
 {
 	if ( request.event.directive.header.name != 'Discover' )
 		return request.errorResponse( 'INVALID_DIRECTIVE',
 		                              'Only Discover in namespace Alexa.Discovery is supported' );
 
-	request.fhemReq( 'jsonlist2 EchoWord=..* EchoWord EchoCap EchoDesc EchoCat',
-			( result ) =>
+	try {
+		const result = await request.fhemReq( 'jsonlist2 EchoWord=..* EchoWord EchoCap EchoDesc EchoCat' );
+		if ( !result || ! result.Results || !result.Results.length )
+			return request.errorResponse( "BRIDGE_UNREACHABLE",
+			                              "Keine Antwort vom Server" );
+		let defRef = {};
+		let endpoints = request._response.payload.endpoints = [];
+		for ( let dev of result.Results )
+		{
+			let friendlyName = dev.Attributes.EchoWord;
+			let devSpec = defRef[friendlyName];
+			let category = dev.Attributes.EchoCat;
+			if ( !devSpec )
 			{
-				if ( !result || ! result.Results || !result.Results.length )
-					return request.errorResponse( "BRIDGE_UNREACHABLE",
-					                              "Keine Antwort vom Server" );
-				let defRef = {};
-				let endpoints = request._response.payload.endpoints = [];
-				for ( let dev of result.Results )
+				devSpec = defRef[friendlyName] =
 				{
-					let friendlyName = dev.Attributes.EchoWord;
-					let devSpec = defRef[friendlyName];
-					let category = dev.Attributes.EchoCat;
-					if ( !devSpec )
-					{
-						devSpec = defRef[friendlyName] =
-						{
-							friendlyName,
-							endpointId: friendlyName.replace(/[^a-zA-Z0-9]/g,'_'),
-							description: dev.Attributes.EchoDesc || friendlyName,
-							manufacturerName: 'FHEM generic',
-							cookie: {},
-							capabilities:
-              [
-                {
-                  "type": "AlexaInterface",
-                  "interface": "Alexa",
-                  "version": "3"
-                }
-              ]
-						};
-						endpoints.push( devSpec );
-					}
-					for ( let cap of dev.Attributes.EchoCap.split(' ') )
-					{
-						let devName = dev.Name;
-						let colon = cap.indexOf( ':' );
-						if ( colon > 0 )
-						{
-							devName = cap.substr( colon + 1 );
-							cap = cap.substr( 0, colon );
-						}
-						devSpec.cookie[cap] = devName;
-						if ( !category && capCategoryMap[cap] )
-							category = capCategoryMap[cap];
+					friendlyName,
+					endpointId: friendlyName.replace(/[^a-zA-Z0-9]/g,'_'),
+					description: dev.Attributes.EchoDesc || friendlyName,
+					manufacturerName: 'FHEM generic',
+					cookie: {},
+					capabilities:
+			  [
+			    {
+			      "type": "AlexaInterface",
+			      "interface": "Alexa",
+			      "version": "3"
+			    }
+			  ]
+			};
+			endpoints.push( devSpec );
+		}
+		for ( let cap of dev.Attributes.EchoCap.split(' ') )
+		{
+			let devName = dev.Name;
+			let colon = cap.indexOf( ':' );
+			if ( colon > 0 )
+			{
+				devName = cap.substr( colon + 1 );
+				cap = cap.substr( 0, colon );
+			}
+			devSpec.cookie[cap] = devName;
+			if ( !category && capCategoryMap[cap] )
+				category = capCategoryMap[cap];
 
-						let value = capabilitiesMap[cap];
-						if ( value )
-							devSpec.capabilities.push( value );
-						else
-							console.log( "unsupported capability: " + cap );
-					}
-					devSpec.displayCategories = [ category ];
-				}
-				request.send();
-			} );
-	return;
+			let value = capabilitiesMap[cap];
+			if ( value )
+				devSpec.capabilities.push( value );
+			else
+				console.log( "unsupported capability: " + cap );
+		}
+		devSpec.displayCategories = [ category ];
+		}
+		return request.send();
+	} catch ( e ) {
+		return request.errorResponse( e?.type || 'INTERNAL_ERROR', e?.message || 'HTTPS error ' + e );
+	}
 }
 
 /**
  * Alexa::ReportState
  */
-function handleStateRequest( request, headerName, setCmd, patch )
+async function handleStateRequest( request, headerName, setCmd, patch )
 {
 	var askFor   = {}; // { deviceName: [ handler, ... ] }
 	var readings = {}; // { reading: true }
-	//if ( !cookie )
 	let cookie = request.event.directive.endpoint.cookie;
 	request._response.header.name = headerName || "StateReport";
 	for ( let cap in cookie )
@@ -603,70 +600,75 @@ function handleStateRequest( request, headerName, setCmd, patch )
 
 		Object.assign( readings, todo[0] );
 	}
-	request.fhemReq( (setCmd||'')
-	                 + 'jsonlist2 '
-	                 + Object.keys( askFor ).join( ',' )
-	                 + ' ' + Object.keys( readings ).join( ' ' ),
-			( result ) =>
-			{
-				if ( !result || ! result.Results || !result.Results.length )
-					return request.errorResponse( "BRIDGE_UNREACHABLE",
-					                              "Keine Antwort vom Server" );
-				let context = { properties: [] };
-				for ( let dev of result.Results )
-					if ( askFor[dev.Name] )
-						for ( let handler of askFor[dev.Name] )
-							handler( dev, context.properties );
-					else
-						console.log( "Missing handler for " + dev.Name );
-				if ( patch )
-					patch( context );
-				request.respond( context );
-			} );
+	try {
+		const result = await request.fhemReq( (setCmd||'')
+		                 + 'jsonlist2 '
+		                 + Object.keys( askFor ).join( ',' )
+		                 + ' ' + Object.keys( readings ).join( ' ' ) );
+		if ( !result || ! result.Results || !result.Results.length )
+			return request.errorResponse( "BRIDGE_UNREACHABLE",
+			                              "Keine Antwort vom Server" );
+		let context = { properties: [] };
+		for ( let dev of result.Results )
+			if ( askFor[dev.Name] )
+				for ( let handler of askFor[dev.Name] )
+					handler( dev, context.properties );
+				else
+					console.log( "Missing handler for " + dev.Name );
+		if ( patch )
+			patch( context );
+		return request.respond( context );
+	} catch ( e ) {
+		return request.errorResponse( e?.type || 'INTERNAL_ERROR', e?.message || 'HTTPS error ' + e );
+	}
 }
 
 /**
  * Alexa.Authorization::AcceptGrant
  */
-function handleAuthRequest( request )
+async function handleAuthRequest( request )
 {
 	console.log( request.event.directive.payload );
-	request.fhemReq( 'set alexaEventGateway code '
-	                 + request.event.directive.payload.grant.code,
-					 ( result ) => { request.send(); } );
+	try {
+		await request.fhemReq( 'set alexaEventGateway code '
+		                     + request.event.directive.payload.grant.code );
+		return request.send();
+	} catch ( e ) {
+		return request.errorResponse( e?.type || 'INTERNAL_ERROR', e?.message || 'HTTPS error ' + e );
+	}
 }
 
 /**
  * Alexa.PowerController::*
  */
-function setPowerState( request )
+async function setPowerState( request )
 {
 	let dev = request.event.directive.endpoint.cookie.power;
 	if ( !dev )
 		throw ( 'no power device in cookies' );
 	let target = request.event.directive.header.name == 'TurnOn' ? 'on' : 'off';
 	request._response.header.namespace = 'Alexa';
-	handleStateRequest( request, 'Response', 'set ' + dev + ' ' + target + ';' );
+	return await handleStateRequest( request, 'Response', 'set ' + dev + ' ' + target + ';' );
 }
 
 /**
  * Alexa.PlaybackController::*
  */
-function setPlayback( request )
+async function setPlayback( request )
 {
 	let dev = request.event.directive.endpoint.cookie.playback;
 	if ( !dev )
 		throw ( 'no playback device in cookies' );
 	let target = request.event.directive.header.name;
 	request._response.header.namespace = 'Alexa';
-	handleStateRequest( request, 'Response',
+	return await handleStateRequest( request, 'Response',
 	                    'set ' + dev + ' ' + target + ';' );
 }
 
 /**
  * Alexa.ChannelController::*
  */
-function setChannel( request )
+async function setChannel( request )
 {
 	let dev = request.event.directive.endpoint.cookie.channel;
 	if ( !dev )
@@ -674,42 +676,42 @@ function setChannel( request )
 	let target = request.event.directive.payload.channel.number
 	             || request.event.directive.payload.channelMetadata.name;
 	request._response.header.namespace = 'Alexa';
-	handleStateRequest( request, 'Response',
+	return await handleStateRequest( request, 'Response',
 	                    'set ' + dev + ' channel ' + target + ';' );
 }
 
 /**
  * Alexa.Speaker::SetMute
  */
-function setMute( request )
+async function setMute( request )
 {
 	let dev = request.event.directive.endpoint.cookie.volume;
 	if ( !dev )
 		throw ( 'no volume device in cookies' );
 	let target = request.event.directive.payload.mute ? 'on' : 'off';
 	request._response.header.namespace = 'Alexa';
-	handleStateRequest( request, 'Response',
+	return await handleStateRequest( request, 'Response',
 	                    'set ' + dev + ' mute ' + target + ';' );
 }
 
 /**
  * Alexa.Speaker::SetVolume
  */
-function setVolume( request )
+async function setVolume( request )
 {
 	let dev = request.event.directive.endpoint.cookie.volume;
 	if ( !dev )
 		throw ( 'no volume device in cookies' );
 	let target = request.event.directive.payload.volume;
 	request._response.header.namespace = 'Alexa';
-	handleStateRequest( request, 'Response',
+	return await handleStateRequest( request, 'Response',
 	                    'set ' + dev + ' volume ' + target + ';' );
 }
 
 /**
  * Alexa.Speaker::AdjustVolume
  */
-function adjustVolume( request )
+async function adjustVolume( request )
 {
 	let dev = request.event.directive.endpoint.cookie.volume;
 	if ( !dev )
@@ -719,7 +721,7 @@ function adjustVolume( request )
 	if ( request.event.directive.payload.volumeDefault )
 		target /= 5;
 	request._response.header.namespace = 'Alexa';
-	handleStateRequest( request, 'Response',
+	return await handleStateRequest( request, 'Response',
 	                    'set ' + dev
 	                      + ' volume {( ReadingsVal($DEV,"volume",0) + '
 	                      + target + ' )};'
@@ -729,53 +731,53 @@ function adjustVolume( request )
 /**
  * Alexa.ColorController::SetColor
  */
-function setColor( request )
+async function setColor( request )
 {
 	let dev = request.event.directive.endpoint.cookie.color;
 	if ( !dev )
 		throw ( 'no color device in cookies' );
 	let target = request.event.directive.payload.color;
 	request._response.header.namespace = 'Alexa';
-	handleStateRequest( request,
+	return await handleStateRequest( request,
 						'Response',
-	                    'set ' + dev + ' hsv ' + Math.round( target.hue ) + ','
+						'set ' + dev + ' hsv ' + Math.round( target.hue ) + ','
 								+ Math.round( target.saturation * 100 ) + ','
 								+ Math.round( target.brightness * 100 ) + ';',
 						( context ) => { for ( let prop of context.properties )
-	                                        if ( prop.name == 'color' )
-											{
-												prop.value = target;
-												prop.timeOfSample = new Date();
-											}
-										} );
+									if ( prop.name == 'color' )
+									{
+										prop.value = target;
+										prop.timeOfSample = new Date();
+									}
+								} );
 }
 
 /**
  * Alexa.BrightnessController::SetBrightness
  */
-function setBrightness( request )
+async function setBrightness( request )
 {
 	let dev = request.event.directive.endpoint.cookie.bri;
 	if ( !dev )
 		throw ( 'no bri device in cookies' );
 	let target = request.event.directive.payload.brightness;
 	request._response.header.namespace = 'Alexa';
-	handleStateRequest( request,
+	return await handleStateRequest( request,
 						'Response',
-	                    'set ' + dev + ' dim ' + target + ';',
+						'set ' + dev + ' dim ' + target + ';',
 						( context ) => { for ( let prop of context.properties )
-	                                        if ( prop.name == 'brightness' )
-											{
-												prop.value = target;
-												prop.timeOfSample = new Date();
-											}
-										} );
+									if ( prop.name == 'brightness' )
+									{
+										prop.value = target;
+										prop.timeOfSample = new Date();
+									}
+								} );
 }
 
 /**
  * Alexa.ThermostatController::SetTargetTemperature
  */
-function setTemperature( request )
+async function setTemperature( request )
 {
 	let dev = request.event.directive.endpoint.cookie.heating;
 	if ( !dev )
@@ -785,22 +787,22 @@ function setTemperature( request )
 	if ( !target || target.scale != 'CELSIUS' )
 		return request.errorResponse( "TEMPERATURE_VALUE_OUT_OF_RANGE",
 		                              "Currently only ° celsius is supported" );
-	handleStateRequest( request,
+	return await handleStateRequest( request,
 						'Response',
-	                    'set ' + dev + ' desiredTemperature ' + target.value + ';',
+						'set ' + dev + ' desiredTemperature ' + target.value + ';',
 						( context ) => { for ( let prop of context.properties )
-	                                        if ( prop.name == 'targetSetpoint' )
-											{
-												prop.value.value = target.value;
-												prop.timeOfSample = new Date();
-											}
-										} );
+									if ( prop.name == 'targetSetpoint' )
+									{
+										prop.value.value = target.value;
+										prop.timeOfSample = new Date();
+									}
+								} );
 }
 
 /**
  * Alexa.ThermostatController::AdjustTargetTemperature
  */
-function setDeltaTemperature( request )
+async function setDeltaTemperature( request )
 {
 	let dev = request.event.directive.endpoint.cookie.heating;
 	if ( !dev )
@@ -810,24 +812,24 @@ function setDeltaTemperature( request )
 	if ( !target || target.scale != 'CELSIUS' )
 		return request.errorResponse( "TEMPERATURE_VALUE_OUT_OF_RANGE",
 		                              "Currently only ° celsius is supported" );
-	handleStateRequest( request,
+	return await handleStateRequest( request,
 						'Response',
 						'set ' + dev
 						  + " desiredTemperature {(ReadingsVal($DEV,'desiredTemperature','18')+ "
 						  + target.value + ')};',
 						( context ) => { for ( let prop of context.properties )
-	                                        if ( prop.name == 'targetSetpoint' )
-											{
-												prop.value.value += target.value;
-												prop.timeOfSample = new Date();
-											}
-										} );
+									if ( prop.name == 'targetSetpoint' )
+									{
+										prop.value.value += target.value;
+										prop.timeOfSample = new Date();
+									}
+								} );
 }
 
 /**
  * Alexa.ThermostatController::SetThermostatMode
  */
-function setHeaterMode( request )
+async function setHeaterMode( request )
 {
 	let dev = request.event.directive.endpoint.cookie.heating;
 	if ( !dev )
@@ -852,48 +854,46 @@ function setHeaterMode( request )
 			return request.errorResponse( "UNSUPPORTED_THERMOSTAT_MODE",
 			                              "Only AUTO, ECO, HEAT and OFF supported" );
 	}
-	request.fhemReq( setCmd,
-	                 ( result ) =>
-	                 {
-	                 	setTimeout( () =>
-				                 	{
-				                 		handleStateRequest( request, 'Response' );
-				                 	},
-				                 	2000 );
-
-	                 } );
+	try {
+		await request.fhemReq( setCmd );
+		await new Promise( ( resolve ) => setTimeout( resolve, 2000 ) );
+		return await handleStateRequest( request, 'Response' );
+	} catch ( e ) {
+		return request.errorResponse( e?.type || 'INTERNAL_ERROR', e?.message || 'HTTPS error ' + e );
+	}
 }
 
 // --------------- Main handler -----------------------
-exports.handler = ( event, context, callback ) => {
+export const handler = async ( event ) => {
+	let request;
 	try
 	{
-		var request = new Request( event, callback );
+		request = new Request( event );
 
 		console.log(event.directive);
 
 		switch ( event.directive.header.namespace )
 		{
-			case 'Alexa.Discovery': return handleDiscovery( request );
+			case 'Alexa.Discovery': return await handleDiscovery( request );
 
 			case 'Alexa':
 				if ( event.directive.header.name == 'ReportState' )
-					return handleStateRequest( request );
+					return await handleStateRequest( request );
 				return request.errorResponse( 'INVALID_DIRECTIVE',
 				                              'ReportState expected' );
 
 			case 'Alexa.PowerController':
-				return setPowerState( request );
+				return await setPowerState( request );
 
 			case 'Alexa.ColorController':
 				if ( event.directive.header.name == 'SetColor' )
-					return setColor( request );
+					return await setColor( request );
 				return request.errorResponse( 'INVALID_DIRECTIVE',
 				                              'SetColor expected' );
 
 			case 'Alexa.BrightnessController':
 				if ( event.directive.header.name == 'SetBrightness' )
-					return setBrightness( request );
+					return await setBrightness( request );
 				return request.errorResponse( 'INVALID_DIRECTIVE',
 				                              'SetBrightness expected' );
 
@@ -901,11 +901,11 @@ exports.handler = ( event, context, callback ) => {
 				switch ( event.directive.header.name )
 				{
 					case 'SetTargetTemperature':
-						return setTemperature( request );
+						return await setTemperature( request );
 					case 'AdjustTargetTemperature':
-						return setDeltaTemperature( request );
+						return await setDeltaTemperature( request );
 					case 'SetThermostatMode':
-						return setHeaterMode( request );
+						return await setHeaterMode( request );
 				}
 				return request.errorResponse( 'INVALID_DIRECTIVE',
 				                              'unsupported in ThermostatController' );
@@ -914,37 +914,37 @@ exports.handler = ( event, context, callback ) => {
 				switch ( event.directive.header.name )
 				{
 					case 'SetVolume':
-						return setVolume( request );
+						return await setVolume( request );
 					case 'AdjustVolume':
-						return adjustVolume( request );
+						return await adjustVolume( request );
 					case 'SetMute':
-						return setMute( request );
+						return await setMute( request );
 				}
 				return request.errorResponse( 'INVALID_DIRECTIVE',
 				                              'unsupported in ThermostatController' );
 
 			case 'Alexa.PlaybackController':
-				return setPlayback( request );
+				return await setPlayback( request );
 
 			case 'Alexa.ChannelController':
-				return setChannel( request );
+				return await setChannel( request );
 
 			case 'Alexa.LockController':
 				request._response.header.namespace = 'Alexa';
-				return handleStateRequest( request, 'Response' );
+				return await handleStateRequest( request, 'Response' );
 
 			case 'Alexa.Authorization':
-				return handleAuthRequest( request );
+				return await handleAuthRequest( request );
 
 			default:
 				return request.errorResponse( 'INVALID_DIRECTIVE',
 				                              'Not supported: ' + event.directive.header.namespace
-											  + '::' + event.directive.header.name );
+									  + '::' + event.directive.header.name );
 		}
 	} catch (err)
 	{
-		console.log(err.stack);
-		request.errorResponse( 'INTERNAL_ERROR', 'Exception: ' + err );
+		console.log(err.stack || err);
+		return request.errorResponse( 'INTERNAL_ERROR', 'Exception: ' + err );
 	}
 };
 

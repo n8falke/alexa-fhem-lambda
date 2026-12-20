@@ -1,16 +1,24 @@
-# alexa-fhem-lambda
-Lambda functions used for alexa (smart home) connecting to fhem server
+# alexa-FHEM-lambda
+Lambda functions used for Amazon Alexa (smart home) connecting to FHEM server
 
-Following amazon aws lambda functions are intended to communicate directy with fhem server, so no extra server nor fhem module is needed.
+## Tests
+Run the tests (node:test, no dependencies) with:
+```bash
+node --test
+```
+Each Lambda source file has a matching `test-<name>.mjs` next to it.
 
-## connection between amazon lambda and fhem
+# Functions
+The .mjs files are each an Amazon AWS lambda function intended to communicate directly with the FHEM server, so no extra server nor FHEM module is needed.
 
-For a secure connection I use a apache forward proxy.
+# Connection between Amazon lambda and FHEM
+For a secure connection use HTTPS in FHEM or use a forward proxy (like apache or nginx).
 
-You need a hostname of your fhem server (or router into the internet). You can use dyndns or similar service.
+You need a hostname of your FHEM server (or router into the internet). You can use dyndns or similar service.
 
-Your internet router needs a rule to expose your fhem server on port 443 to the internet.
+Your internet router needs a rule to expose your FHEM server on port 443 to the internet.
 
+## Example apache configuration
 Following example is from an ubuntu server.
 Enable required modules (hope I remember all):
 ```bash
@@ -41,19 +49,19 @@ Declare in your `/etc/apache2/sites-available/default-ssl.conf`:
 ```
 With `htpasswd -c /etc/apache2/htpasswd alexa` you can set the password used later.
 
-I use letsencrypt, so the ssl connection can be verified. In most cases you can use a package belonging to your system. Be sure to have an ```letsencrypt renew``` weekly or so in your crontab.
+I use letsencrypt, so the ssl connection can be verified. In most cases you can use a package belonging to your system. Be sure to have a `letsencrypt renew` weekly or so in your crontab.
 
-## configure fhem
+## Example FHEM configuration
 
-Add to the ```global``` device (you can ```list global``` and click global on third line in fhem web) to the attribute ```userattr```: ```EchoCap EchoCat EchoDesc EchoWord``` space separated.
+Add to the `global` device (you can `list global` and click global on the third line in the FHEM web UI) to the attribute `userattr`: `EchoCap EchoCat EchoDesc EchoWord` space separated.
 
 ### switch
 Add the attributes to your switch (or dummy device):
 * EchoCap = power
 * EchoWord = printer
 * EchoDesc = power for printer
-Determined by EchoCap but can be changed (currently amazon ignores displayCategories [see API doc](https://developer.amazon.com/de/docs/device-apis/alexa-discovery.html#display-categories)):
-* EchoCat = SWITCH | LIGHT | SPEAKER 
+Determined by EchoCap but can be changed (currently Amazon ignores displayCategories [see API doc](https://developer.amazon.com/de/docs/device-apis/alexa-discovery.html#display-categories)):
+* EchoCat = SWITCH | LIGHT | SPEAKER
 
 ### light with rgb and brightness control
 Currently only some light devices are supported
@@ -73,12 +81,12 @@ Add the attributes to your harmony device:
 
 ## create lambda function
 
-You need a amazon aws account. It is free when you use only lambda functions and to not exceed a usage limit. For personal use the limit should not be any problem. Best to configure some alarms, to be sure.
+You need an Amazon AWS account. It is free when you use only lambda functions and do not exceed a usage limit. For personal use the limit should not be any problem. Best to configure some alarms, to be sure.
 
-There a many pages how to create an amazon alexa smart home lambda. Follow these and put in the source instead of the given.
-The function should work with the newest node.js version available (I've tested with 8.10).
+There are many pages how to create an Amazon Alexa smart home lambda. Follow these and put in the source instead of the given.
+The function targets the Node.js 24 runtime (`nodejs24.x`).
 
-To connect to fehm some configuration is required as environment variables (can be configured below the function source code):
+To connect to FHEM some configuration is required as environment variables (can be configured below the function source code):
 * FHEM_HOST = your.dyndns.org
 * FHEM_PASS = thePasswordYouChose
 optional (if you've changed things in the configuration):
@@ -108,13 +116,13 @@ Test connectivity with:
 }
 ```
 
-## create your alexa smart home skill
-You'll find good walkthrougs in the net how to set up a alexa smart home skill. You need to set up a auth with amazon before.
+## create your Alexa smart home skill
+You'll find good walkthroughs in the net how to set up an Alexa smart home skill. You need to set up an auth with Amazon before.
 
-## justPlay.js
-If you want to play a internet https-Stream (http is not supported by echo device) you can creat a simple lambda function with justPlay.js and add the following env-vars:
+## justPlay.mjs
+If you want to play an internet https-Stream (http is not supported by echo device) you can create a simple lambda function with justPlay.mjs and add the following env-vars:
 * URL = 'https://your-site/stream.mp3'
 * TOKEN = 'TokenForStream'
 * SAY = 'Name of Stream'
 
-Create a alexa custom skill and activate audio interface. On start or continue of skill the stream will be played with echo.
+Create an Alexa custom skill and activate audio interface. On start or continue of skill the stream will be played with echo.
