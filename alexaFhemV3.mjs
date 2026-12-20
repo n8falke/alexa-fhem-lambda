@@ -1,4 +1,5 @@
 import https from 'https';
+import { randomUUID } from 'node:crypto';
 
 const FHEM_BASE = process.env.FHEM_BASE || '/fhem/?XHR=1&cmd=';
 const FHEM_HOST = process.env.FHEM_HOST;
@@ -9,50 +10,52 @@ const defaultUncertainty = 100; // ms
 
 // ------------------------------------------------- connection to home
 
-function Request( event )
-{
-	this.event = event;
-	this._response =
+class Request {
+	constructor( event )
 	{
-		header:
+		this.event = event;
+		this._response =
 		{
-			namespace: event.directive.header.namespace,
+			header:
+			{
+				namespace: event.directive.header.namespace,
 			name: event.directive.header.name + ".Response",
-			payloadVersion: "3",
-			messageId: generateUuid()
-		},
-		payload: {}
-	};
-	if ( event.directive.header.correlationToken )
-		this._response.header.correlationToken = event.directive.header.correlationToken;
+				payloadVersion: "3",
+				messageId: randomUUID()
+			},
+			payload: {}
+		};
+		if ( event.directive.header.correlationToken )
+			this._response.header.correlationToken = event.directive.header.correlationToken;
+	}
 
-	this.send = ( context ) =>
+	send( context )
 	{
 		console.log( this._response );
 		if ( context )
 			console.log( context.properties ? context.properties : context );
 		return context ? { context, event: this._response }
 		                              : { event: this._response };
-	};
+	}
 
-	this.respond = ( context ) =>
+	respond( context )
 	{
 		if ( this.event.directive.endpoint )
 			this._response.endpoint = { endpointId: this.event.directive.endpoint.endpointId };
 		return this.send( context );
-	};
+	}
 
-	this.errorResponse = ( type, message ) =>
+	errorResponse( type, message )
 	{
 		this._response.payload = { type, message };
 		return this.respond();
-	};
+	}
 
-	this.fhemReq = ( cmd ) =>
+	fhemReq( cmd )
 	{
 		return new Promise( ( resolve, reject ) =>
 		{
-			console.log( "fhemReq: " + FHEM_BASE + cmd );
+			console.log( "fhemReq ", cmd );
 			https.get(
 					{
 						hostname: FHEM_HOST,
@@ -71,7 +74,7 @@ function Request( event )
 						           );
 						response.on( 'end', () =>
 								{
-									console.log( "fhem: " + ( str || 'no answere' ) );
+									console.log( `fhem: ${str || 'no answer'}` );
 									try {
 										resolve( str ? JSON.parse( str ) : { } );
 									} catch ( e ) {
@@ -87,13 +90,13 @@ function Request( event )
 				      	       }
 				    ).end();
 		} );
-	};
+	}
 }
 
 
 // --------------- Functions that control the skill's behavior -----------------------
 
-var capCategoryMap =
+const capCategoryMap =
 {
 	heating:  'THERMOSTAT',
 	temp:     'THERMOSTAT',
@@ -104,7 +107,8 @@ var capCategoryMap =
 	volume:   'SPEAKER',
 	playback: 'TV'
 };
-var capabilitiesMap =
+
+const capabilitiesMap =
 {
 	power:
 	{
@@ -267,7 +271,7 @@ var capabilitiesMap =
 	}
 };
 
-var stateReqMap =
+const stateReqMap =
 {
 	power:
 	[
@@ -558,8 +562,8 @@ async function handleDiscovery( request )
 			let colon = cap.indexOf( ':' );
 			if ( colon > 0 )
 			{
-				devName = cap.substr( colon + 1 );
-				cap = cap.substr( 0, colon );
+				devName = cap.slice( colon + 1 );
+				cap = cap.slice( 0, colon );
 			}
 			devSpec.cookie[cap] = devName;
 			if ( !category && capCategoryMap[cap] )
@@ -569,7 +573,7 @@ async function handleDiscovery( request )
 			if ( value )
 				devSpec.capabilities.push( value );
 			else
-				console.log( "unsupported capability: " + cap );
+			console.log( `unsupported capability: ${cap}` );
 		}
 		devSpec.displayCategories = [ category ];
 		}
@@ -584,11 +588,11 @@ async function handleDiscovery( request )
  */
 async function handleStateRequest( request, headerName, setCmd, patch )
 {
-	var askFor   = {}; // { deviceName: [ handler, ... ] }
-	var readings = {}; // { reading: true }
+	const askFor   = {}; // { deviceName: [ handler, ... ] }
+	const readings = {}; // { reading: true }
 	let cookie = request.event.directive.endpoint.cookie;
 	request._response.header.name = headerName || "StateReport";
-	for ( let cap in cookie )
+	for ( const cap of Object.keys( cookie ) )
 	{
 		let dev  = cookie[cap];      // device name
 		let todo = stateReqMap[cap]; // [ required readings, handler ]
@@ -614,7 +618,7 @@ async function handleStateRequest( request, headerName, setCmd, patch )
 				for ( let handler of askFor[dev.Name] )
 					handler( dev, context.properties );
 				else
-					console.log( "Missing handler for " + dev.Name );
+				console.log( `Missing handler for ${dev.Name}` );
 		if ( patch )
 			patch( context );
 		return request.respond( context );
@@ -631,7 +635,7 @@ async function handleAuthRequest( request )
 	console.log( request.event.directive.payload );
 	try {
 		await request.fhemReq( 'set alexaEventGateway code '
-		                     + request.event.directive.payload.grant.code );
+		                       + request.event.directive.payload.grant.code );
 		return request.send();
 	} catch ( e ) {
 		return request.errorResponse( e?.type || 'INTERNAL_ERROR', e?.message || 'HTTPS error ' + e );
@@ -645,10 +649,10 @@ async function setPowerState( request )
 {
 	let dev = request.event.directive.endpoint.cookie.power;
 	if ( !dev )
-		throw ( 'no power device in cookies' );
+		throw new Error( 'no power device in cookies' );
 	let target = request.event.directive.header.name == 'TurnOn' ? 'on' : 'off';
 	request._response.header.namespace = 'Alexa';
-	return await handleStateRequest( request, 'Response', 'set ' + dev + ' ' + target + ';' );
+	return await handleStateRequest( request, 'Response', `set ${dev} ${target};` );
 }
 
 /**
@@ -658,11 +662,11 @@ async function setPlayback( request )
 {
 	let dev = request.event.directive.endpoint.cookie.playback;
 	if ( !dev )
-		throw ( 'no playback device in cookies' );
+		throw new Error( 'no playback device in cookies' );
 	let target = request.event.directive.header.name;
 	request._response.header.namespace = 'Alexa';
 	return await handleStateRequest( request, 'Response',
-	                    'set ' + dev + ' ' + target + ';' );
+	                    `set ${dev} ${target};` );
 }
 
 /**
@@ -672,12 +676,12 @@ async function setChannel( request )
 {
 	let dev = request.event.directive.endpoint.cookie.channel;
 	if ( !dev )
-		throw ( 'no channel device in cookies' );
+		throw new Error( 'no channel device in cookies' );
 	let target = request.event.directive.payload.channel.number
 	             || request.event.directive.payload.channelMetadata.name;
 	request._response.header.namespace = 'Alexa';
 	return await handleStateRequest( request, 'Response',
-	                    'set ' + dev + ' channel ' + target + ';' );
+	                    `set ${dev} channel ${target};` );
 }
 
 /**
@@ -687,11 +691,11 @@ async function setMute( request )
 {
 	let dev = request.event.directive.endpoint.cookie.volume;
 	if ( !dev )
-		throw ( 'no volume device in cookies' );
+		throw new Error( 'no volume device in cookies' );
 	let target = request.event.directive.payload.mute ? 'on' : 'off';
 	request._response.header.namespace = 'Alexa';
 	return await handleStateRequest( request, 'Response',
-	                    'set ' + dev + ' mute ' + target + ';' );
+	                    `set ${dev} mute ${target};` );
 }
 
 /**
@@ -701,11 +705,11 @@ async function setVolume( request )
 {
 	let dev = request.event.directive.endpoint.cookie.volume;
 	if ( !dev )
-		throw ( 'no volume device in cookies' );
+		throw new Error( 'no volume device in cookies' );
 	let target = request.event.directive.payload.volume;
 	request._response.header.namespace = 'Alexa';
 	return await handleStateRequest( request, 'Response',
-	                    'set ' + dev + ' volume ' + target + ';' );
+	                    `set ${dev} volume ${target};` );
 }
 
 /**
@@ -715,7 +719,7 @@ async function adjustVolume( request )
 {
 	let dev = request.event.directive.endpoint.cookie.volume;
 	if ( !dev )
-		throw ( 'no volume device in cookies' );
+		throw new Error( 'no volume device in cookies' );
 	let target = request.event.directive.payload.volume;
 	// default (without specific delta) is 10 (which is way to much)
 	if ( request.event.directive.payload.volumeDefault )
@@ -735,7 +739,7 @@ async function setColor( request )
 {
 	let dev = request.event.directive.endpoint.cookie.color;
 	if ( !dev )
-		throw ( 'no color device in cookies' );
+		throw new Error( 'no color device in cookies' );
 	let target = request.event.directive.payload.color;
 	request._response.header.namespace = 'Alexa';
 	return await handleStateRequest( request,
@@ -759,12 +763,12 @@ async function setBrightness( request )
 {
 	let dev = request.event.directive.endpoint.cookie.bri;
 	if ( !dev )
-		throw ( 'no bri device in cookies' );
+		throw new Error( 'no bri device in cookies' );
 	let target = request.event.directive.payload.brightness;
 	request._response.header.namespace = 'Alexa';
 	return await handleStateRequest( request,
 						'Response',
-						'set ' + dev + ' dim ' + target + ';',
+						`set ${dev} dim ${target};`,
 						( context ) => { for ( let prop of context.properties )
 									if ( prop.name == 'brightness' )
 									{
@@ -781,7 +785,7 @@ async function setTemperature( request )
 {
 	let dev = request.event.directive.endpoint.cookie.heating;
 	if ( !dev )
-		throw ( 'no heating device in cookies' );
+		throw new Error( 'no heating device in cookies' );
 	let target = request.event.directive.payload.targetSetpoint;
 	request._response.header.namespace = 'Alexa';
 	if ( !target || target.scale != 'CELSIUS' )
@@ -789,7 +793,7 @@ async function setTemperature( request )
 		                              "Currently only ° celsius is supported" );
 	return await handleStateRequest( request,
 						'Response',
-						'set ' + dev + ' desiredTemperature ' + target.value + ';',
+						`set ${dev} desiredTemperature ${target.value};`,
 						( context ) => { for ( let prop of context.properties )
 									if ( prop.name == 'targetSetpoint' )
 									{
@@ -806,7 +810,7 @@ async function setDeltaTemperature( request )
 {
 	let dev = request.event.directive.endpoint.cookie.heating;
 	if ( !dev )
-		throw ( 'no heating device in cookies' );
+		throw new Error( 'no heating device in cookies' );
 	let target = request.event.directive.payload.targetSetpointDelta;
 	request._response.header.namespace = 'Alexa';
 	if ( !target || target.scale != 'CELSIUS' )
@@ -833,7 +837,7 @@ async function setHeaterMode( request )
 {
 	let dev = request.event.directive.endpoint.cookie.heating;
 	if ( !dev )
-		throw ( 'no heating device in cookies' );
+		throw new Error( 'no heating device in cookies' );
 	request._response.header.namespace = 'Alexa';
 	let setCmd = 'set ' + dev;
 	switch ( request.event.directive.payload.thermostatMode.value )
@@ -944,22 +948,6 @@ export const handler = async ( event ) => {
 	} catch (err)
 	{
 		console.log(err.stack || err);
-		return request.errorResponse( 'INTERNAL_ERROR', 'Exception: ' + err );
+		return request.errorResponse( 'INTERNAL_ERROR', 'Exception: ' + ( err?.message || err ) );
 	}
 };
-
-function generateUuid()
-{
-	var totalCharacters = 39; // length of number hash; in this case 0-39 = 40 characters
-	var txtUuid = "";
-	do {
-		var point = Math.floor(Math.random() * 10);
-		if (txtUuid.length === 0 && point === 0) {
-			do {
-				point = Math.floor(Math.random() * 10);
-			} while (point === 0);
-		}
-		txtUuid = txtUuid + point;
-	} while ((txtUuid.length - 1) < totalCharacters);
-	return txtUuid;
-}

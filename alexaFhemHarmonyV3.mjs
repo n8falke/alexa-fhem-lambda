@@ -1,4 +1,5 @@
 import https from 'https';
+import { randomUUID } from 'node:crypto';
 
 const FHEM_BASE = process.env.FHEM_BASE || '/fhem/?XHR=1&cmd=';
 const FHEM_HOST = process.env.FHEM_HOST;
@@ -8,50 +9,52 @@ const FHEM_PASS = process.env.FHEM_PASS;
 
 // ------------------------------------------------- connection to home
 
-function Request( event )
-{
-	this.event = event;
-	this._response =
+class Request {
+	constructor( event )
 	{
-		header:
+		this.event = event;
+		this._response =
 		{
-			namespace: event.directive.header.namespace,
-			name: event.directive.header.name + ".Response",
-			payloadVersion: "3",
-			messageId: generateUuid()
-		},
-		payload: {}
-	};
-	if ( event.directive.header.correlationToken )
-		this._response.header.correlationToken = event.directive.header.correlationToken;
+			header:
+			{
+				namespace: event.directive.header.namespace,
+				name: `${event.directive.header.name}.Response`,
+				payloadVersion: "3",
+				messageId: randomUUID()
+			},
+			payload: {}
+		};
+		if ( event.directive.header.correlationToken )
+			this._response.header.correlationToken = event.directive.header.correlationToken;
+	}
 
-	this.send = ( context ) =>
+	send( context )
 	{
 		console.log( this._response );
 		if ( context )
 			console.log( context );
 		return context ? { context, event: this._response }
 		                              : { event: this._response };
-	};
+	}
 
-	this.respond = ( context ) =>
+	respond( context )
 	{
 		if ( this.event.directive.endpoint )
 			this._response.endpoint = { endpointId: this.event.directive.endpoint.endpointId };
 		return this.send( context );
-	};
+	}
 
-	this.errorResponse = ( type, message ) =>
+	errorResponse( type, message )
 	{
 		this._response.payload = { type, message };
 		return this.respond();
-	};
+	}
 
-	this.fhemReq = ( cmd ) =>
+	fhemReq( cmd )
 	{
 		return new Promise( ( resolve, reject ) =>
 		{
-			console.log( "fhemReq: " + FHEM_BASE + cmd );
+			console.log( "fhemReq ", cmd );
 			https.get(
 					{
 						hostname: FHEM_HOST,
@@ -67,10 +70,10 @@ function Request( event )
 						response.on( 'data', ( chunk ) => { str += chunk.toString('utf-8'); });
 						response.on( 'end', () =>
 								{
-									console.log( "fhem: " + ( str || 'no answere' ) );
+									console.log( `fhem: ${str || 'no answere'}` );
 									try {
 										resolve( str ? ( response.headers['content-type'] == 'application/json; charset=utf-8' ? JSON.parse( str ) : str )
-										                 : { } );
+									                 : { } );
 									} catch ( e ) {
 										reject( { type: 'INTERNAL_ERROR', message: 'JSON parse error ' + e } );
 									}
@@ -79,7 +82,7 @@ function Request( event )
 					}
 				).on( 'error', ( e ) => { reject( { type: 'INTERNAL_ERROR', message: 'HTTPS error ' + e } ); } ).end();
 		} );
-	};
+	}
 }
 
 
@@ -97,21 +100,21 @@ async function handleDiscovery( request )
 		const result = await request.fhemReq( 'jsonlist2 EchoCap=harmony EchoDesc' );
 		if ( !result || ! result.Results || !result.Results.length )
 			return request.errorResponse( "BRIDGE_UNREACHABLE", "Keine Antwort vom Server" );
-		let devices = [];
+		const devices = [];
 		let getScenes = '';
-		for ( let dev of result.Results )
+		for ( const dev of result.Results )
 		{
 			devices.push( { name: dev.Name, desc: dev.Attributes.EchoDesc } );
 			getScenes += ',' + dev.Name;
 		}
 
-		const scenesResult = await request.fhemReq( 'get ' + getScenes.substr(1) + ' activities' );
-		let endpoints = request._response.payload.endpoints = [];
-		let scenes = scenesResult.split(/\n/);
+		const scenesResult = await request.fhemReq( `get ${getScenes.slice(1)} activities` );
+		const endpoints = request._response.payload.endpoints = [];
+		const scenes = scenesResult.split(/\n/);
 		let i = 0; // device counter
-		for ( let sceneStr of scenes )
+		for ( const sceneStr of scenes )
 		{
-			let scene = sceneStr.match( /^(-?\d+)\t([^ ]+)/ );
+			const scene = sceneStr.match( /^(-?\d+)\t([^ ]+)/ );
 			if ( !scene || !scene[2] )
 			{
 				console.log( "Format error", sceneStr );
@@ -123,7 +126,7 @@ async function handleDiscovery( request )
 					break;
 				continue;
 			}
-			let name = scene[2];
+			const name = scene[2];
 			endpoints.push(
 			{
 				endpointId: 'hs' + scene[1],
@@ -133,11 +136,11 @@ async function handleDiscovery( request )
 				displayCategories: [ "ACTIVITY_TRIGGER" ],
 				cookie: { dev: devices[i].name, scene: scene[1] },
 				capabilities: [ {
-					  type: "AlexaInterface",
-					  interface: "Alexa.SceneController",
-					  version : "3",
-					  supportsDeactivation : true,
-					  proactivelyReported : false
+						  type: "AlexaInterface",
+						  interface: "Alexa.SceneController",
+						  version : "3",
+						  supportsDeactivation : true,
+						  proactivelyReported : false
 				} ],
 			} );
 		}
@@ -153,13 +156,12 @@ async function handleDiscovery( request )
  */
 async function controlRequest( request )
 {
-	let dev = request.event.directive.endpoint.cookie.dev;
+	const dev = request.event.directive.endpoint.cookie.dev;
 	if ( !dev )
-		throw ( 'no device in cookies' );
-	let targetState = request.event.directive.header.name == 'Activate';
+		throw new Error( 'no device in cookies' );
+	const targetState = request.event.directive.header.name == 'Activate';
 	try {
-		await request.fhemReq( 'set ' + dev + ( targetState ? ' activity ' + request.event.directive.endpoint.cookie.scene
-		                                              : ' off' ) );
+		await request.fhemReq( `set ${dev} ${targetState ? `activity ${request.event.directive.endpoint.cookie.scene}` : 'off'}` );
 		request._response.header.name = targetState ? 'ActivationStarted' : 'DeactivationStarted';
 		request._response.payload = {
 			cause: { type: 'VOICE_INTERACTION' },
@@ -198,28 +200,11 @@ export const handler = async ( event ) => {
 
 			default:
 				return request.errorResponse( 'INVALID_DIRECTIVE',
-				                              'Not supported: ' + event.directive.header.namespace
-									  + '::' + event.directive.header.name );
+				                              `Not supported: ${event.directive.header.namespace}::${event.directive.header.name}` );
 		}
 	} catch (err)
 	{
 		console.log(err.stack || err);
-		return request.errorResponse( 'INTERNAL_ERROR', 'Exception: ' + err );
+		return request.errorResponse( 'INTERNAL_ERROR', 'Exception: ' + ( err?.message || err ) );
 	}
 };
-
-function generateUuid()
-{
-	var totalCharacters = 39; // length of number hash; in this case 0-39 = 40 characters
-	var txtUuid = "";
-	do {
-		var point = Math.floor(Math.random() * 10);
-		if (txtUuid.length === 0 && point === 0) {
-			do {
-				point = Math.floor(Math.random() * 10);
-			} while (point === 0);
-		}
-		txtUuid = txtUuid + point;
-	} while ((txtUuid.length - 1) < totalCharacters);
-	return txtUuid;
-}
